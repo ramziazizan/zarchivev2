@@ -4,9 +4,16 @@ import { useEffect, useState } from "react";
 
 type SplashProps = {
   onComplete: () => void;
+  mode?: "boot" | "navigation";
 };
 
-export default function Splash({ onComplete }: SplashProps) {
+const PROGRESS_INTERVAL_MS = 65;
+const COMPLETION_DELAY_MS = 180;
+
+export default function Splash({
+  onComplete,
+  mode = "boot",
+}: SplashProps) {
   const [progress, setProgress] = useState(0);
 
   useEffect(() => {
@@ -27,18 +34,43 @@ export default function Splash({ onComplete }: SplashProps) {
 
       if (value === 100) {
         window.clearInterval(interval);
-        completion = window.setTimeout(onComplete, 220);
+        completion = window.setTimeout(onComplete, COMPLETION_DELAY_MS);
       }
-    }, 52);
+    }, PROGRESS_INTERVAL_MS);
 
     return () => {
       window.clearInterval(interval);
       window.clearTimeout(completion);
     };
-  }, [onComplete]);
+  }, [mode, onComplete]);
 
   const eaten = Math.floor((progress / 100) * 8);
   const progressBar = `[${String(progress).padStart(2, " ")}%]${"  ".repeat(eaten)}ᗧ${" ·".repeat(8 - eaten)}`;
+
+  if (mode === "navigation") {
+    return (
+      <div
+        aria-label="Memuat halaman"
+        aria-live="polite"
+        className="splash-screen splash-screen--navigation"
+        role="status"
+      >
+        <span className="splash-window-title">ramzi@portfolio — page switch</span>
+        <span className="splash-log">:: Menyiapkan halaman portofolio...</span>
+        <span className="splash-download">memuat ramzi-core.pkg.tar.zst...</span>
+        <span
+          aria-label={`Progress ${progress}%`}
+          aria-valuemax={100}
+          aria-valuemin={0}
+          aria-valuenow={progress}
+          className="splash-progress"
+          role="progressbar"
+        >
+          {progressBar}
+        </span>
+      </div>
+    );
+  }
 
   return (
     <button

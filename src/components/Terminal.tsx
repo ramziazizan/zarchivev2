@@ -1,6 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import Image from "next/image";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { aliases, commandNames, tabs, type PortfolioView } from "../data/commands";
 import CommandOutput from "./CommandOutput";
 import Splash from "./Splash";
@@ -14,6 +21,28 @@ type OutputEntry = {
   time: string;
   error?: string;
 };
+
+type Theme = "dark" | "light";
+const themeChangeEvent = "portfolio-theme-change";
+
+function subscribeToTheme(onChange: () => void) {
+  window.addEventListener("storage", onChange);
+  window.addEventListener(themeChangeEvent, onChange);
+  return () => {
+    window.removeEventListener("storage", onChange);
+    window.removeEventListener(themeChangeEvent, onChange);
+  };
+}
+
+function getStoredTheme(): Theme {
+  return window.localStorage.getItem("portfolio-theme") === "light"
+    ? "light"
+    : "dark";
+}
+
+function getServerTheme(): Theme {
+  return "dark";
+}
 
 const viewPaths: Record<PortfolioView, string> = {
   help: "~/help",
@@ -31,6 +60,13 @@ function getTime() {
   ).padStart(2, "0")}`;
 }
 
+function getShortDate() {
+  const now = new Date();
+  return `${String(now.getDate()).padStart(2, "0")}/${String(
+    now.getMonth() + 1,
+  ).padStart(2, "0")}/${String(now.getFullYear()).slice(-2)}`;
+}
+
 function commonPrefix(values: string[]) {
   if (values.length === 0) {
     return "";
@@ -46,16 +82,25 @@ function commonPrefix(values: string[]) {
 
 export default function Terminal() {
   const [splashVisible, setSplashVisible] = useState(true);
+  const [loadingView, setLoadingView] = useState<PortfolioView | null>(null);
   const [activeView, setActiveView] = useState<PortfolioView>("help");
   const [outputs, setOutputs] = useState<OutputEntry[]>([
     { id: 0, command: "help", view: "help", time: "" },
   ]);
   const [input, setInput] = useState("");
   const [clock, setClock] = useState("--:--");
+  const [date, setDate] = useState("--/--/--");
+  const [year, setYear] = useState("--");
+  const theme = useSyncExternalStore(
+    subscribeToTheme,
+    getStoredTheme,
+    getServerTheme,
+  );
   const [clockReady, setClockReady] = useState(false);
   const nextId = useRef(1);
   const inputRef = useRef<HTMLInputElement>(null);
   const outputRef = useRef<HTMLDivElement>(null);
+  const resetScrollOnTabChange = useRef(false);
   const commandHistory = useRef<string[]>([]);
   const historyIndex = useRef(-1);
   const historyDraft = useRef("");
@@ -63,6 +108,8 @@ export default function Terminal() {
   useEffect(() => {
     const updateClock = () => {
       setClock(getTime());
+      setDate(getShortDate());
+      setYear(String(new Date().getFullYear()));
       setClockReady(true);
     };
 
@@ -72,12 +119,22 @@ export default function Terminal() {
   }, []);
 
   useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+  }, [theme]);
+
+  useEffect(() => {
     if (!splashVisible) {
       inputRef.current?.focus();
     }
   }, [splashVisible]);
 
   useEffect(() => {
+    if (resetScrollOnTabChange.current) {
+      resetScrollOnTabChange.current = false;
+      outputRef.current?.scrollTo({ top: 0, behavior: "auto" });
+      return;
+    }
+
     const reducedMotion = window.matchMedia(
       "(prefers-reduced-motion: reduce)",
     ).matches;
@@ -90,6 +147,36 @@ export default function Terminal() {
   const finishSplash = useCallback(() => {
     setSplashVisible(false);
   }, []);
+
+  const toggleTheme = useCallback(() => {
+    const nextTheme = theme === "dark" ? "light" : "dark";
+    window.localStorage.setItem("portfolio-theme", nextTheme);
+    window.dispatchEvent(new Event(themeChangeEvent));
+  }, [theme]);
+
+  const finishNavigation = useCallback(() => {
+    if (!loadingView) {
+      return;
+    }
+
+    const view = loadingView;
+    setActiveView(view);
+    setOutputs((current) =>
+      current.some((entry) => entry.view === view)
+        ? current
+        : [
+            ...current,
+            {
+              id: nextId.current++,
+              command: view,
+              view,
+              time: getTime(),
+            },
+          ],
+    );
+    setLoadingView(null);
+    inputRef.current?.focus();
+  }, [loadingView]);
 
   const executeCommand = useCallback(
     (rawCommand: string) => {
@@ -151,22 +238,11 @@ export default function Terminal() {
   );
 
   const selectTab = useCallback((view: PortfolioView) => {
-    setActiveView(view);
-    setOutputs((current) =>
-      current.some((entry) => entry.view === view)
-        ? current
-        : [
-            ...current,
-            {
-              id: nextId.current++,
-              command: view,
-              view,
-              time: getTime(),
-            },
-          ],
-    );
-    inputRef.current?.focus();
-  }, []);
+    if (view !== activeView && loadingView === null) {
+      resetScrollOnTabChange.current = true;
+      setLoadingView(view);
+    }
+  }, [activeView, loadingView]);
 
   function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -226,6 +302,9 @@ export default function Terminal() {
   return (
     <main className="terminal-shell">
       {splashVisible ? <Splash onComplete={finishSplash} /> : null}
+      {loadingView ? (
+        <Splash mode="navigation" onComplete={finishNavigation} />
+      ) : null}
       <div className="terminal-window">
         <header className="window-header">
           <div aria-hidden="true" className="window-controls">
@@ -234,7 +313,40 @@ export default function Terminal() {
             <span />
           </div>
           <h1>ramzi@portfolio: {headerPath}</h1>
-          <span className="window-header-spacer" />
+          <div className="window-header-actions">
+            <time aria-label="Tanggal hari ini" className="window-header-date">
+              {clockReady ? date : "--/--/--"}
+            </time>
+            <button
+              aria-label={
+                theme === "dark" ? "Aktifkan mode terang" : "Aktifkan mode gelap"
+              }
+              aria-pressed={theme === "light"}
+              className="theme-toggle"
+              onClick={toggleTheme}
+              title={theme === "dark" ? "Mode terang" : "Mode gelap"}
+              type="button"
+            >
+              <svg
+                aria-hidden="true"
+                fill="none"
+                stroke="currentColor"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeWidth="1.8"
+                viewBox="0 0 24 24"
+              >
+                {theme === "dark" ? (
+                  <>
+                    <circle cx="12" cy="12" r="4" />
+                    <path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42" />
+                  </>
+                ) : (
+                  <path d="M20.2 15.4A8.5 8.5 0 0 1 8.6 3.8 8.5 8.5 0 1 0 20.2 15.4Z" />
+                )}
+              </svg>
+            </button>
+          </div>
         </header>
 
         <TabBar activeView={activeView} onSelect={selectTab} />
@@ -303,6 +415,14 @@ export default function Terminal() {
 
         <StatusBar activeView={activeView} />
       </div>
+      <footer className="site-footer">
+        <div className="footer-brand">
+          <Image alt="" height={26} src="/icon.svg" width={26} />
+          <span className="footer-name">Ramzi Azizan</span>
+          <span className="footer-year">© {year}</span>
+        </div>
+        <span className="footer-credit">Crafted with curiosity &amp; Code</span>
+      </footer>
     </main>
   );
 }
